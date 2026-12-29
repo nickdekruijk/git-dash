@@ -19,6 +19,9 @@ class FakeGitHub
     /** @var list<string> */
     public array $requests = [];
 
+    /** @var list<string> */
+    public array $searches = [];
+
     /** The number of times the client asked whether its cached response was still current, and it was. */
     public int $notModified = 0;
 
@@ -96,6 +99,7 @@ class FakeGitHub
         }
 
         if ($path === '/search/commits') {
+            $this->searches[] = $query['q'];
             preg_match('/ repo:(\S+)/', $query['q'], $repository);
 
             $commits = array_values(array_filter(

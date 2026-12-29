@@ -15,6 +15,7 @@ use Illuminate\Support\Str;
 use Illuminate\View\View;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 
@@ -44,10 +45,16 @@ class Dashboard extends Component
 
     public string $preset = '';
 
+    /** When set, the page is opened through this share link, by a visitor without a password. */
+    #[Locked]
+    public ?int $shareTokenId = null;
+
     /** When set, the user can only view this connection (share link mode). */
+    #[Locked]
     public ?string $lockedConnection = null;
 
     /** When set, only commits for this repository are shown (share link mode). */
+    #[Locked]
     public ?string $lockedRepository = null;
 
     /** New token form fields */
@@ -77,13 +84,16 @@ class Dashboard extends Component
     /** Minutes until GitHub accepts requests again (null = no limit reached). */
     protected ?int $retryInMinutes = null;
 
-    /** Every request asks GitHub again, so a warning of the previous one no longer counts. */
     public function hydrate(): void
     {
+        // A page that is still open must not outlive its share link.
+        abort_if($this->lockedConnection !== null && ! ShareToken::whereKey($this->shareTokenId)->exists(), 404);
+
+        // Every request asks GitHub again, so a warning of the previous one no longer counts.
         $this->credentialError = null;
     }
 
-    public function mount(?string $lockedConnection = null, ?string $lockedRepository = null): void
+    public function mount(?int $shareTokenId = null): void
     {
         // Set view based on route
         $routeName = request()->route()?->getName();
@@ -97,10 +107,12 @@ class Dashboard extends Component
         // leaving them as '' (the #[Url] except value) keeps the URL clean.
         $isDataPage = ! in_array($routeName, ['share-links', 'connections']);
 
-        if ($lockedConnection !== null) {
-            $this->lockedConnection = $lockedConnection;
-            $this->lockedRepository = $lockedRepository;
-            $this->connection = $lockedConnection;
+        if ($shareTokenId !== null) {
+            $shareToken = ShareToken::findOrFail($shareTokenId);
+            $this->shareTokenId = $shareToken->id;
+            $this->lockedConnection = $shareToken->connection;
+            $this->lockedRepository = $shareToken->repository;
+            $this->connection = $shareToken->connection;
         } else {
             // Default to the marked default connection, falling back to first alphabetically
             $default = GithubConnection::where('is_default', true)->value('name')
@@ -166,6 +178,8 @@ class Dashboard extends Component
     /** Generate a new share token. */
     public function createToken(): void
     {
+        $this->denyVisitors();
+
         ShareToken::create([
             'token' => Str::random(32),
             'connection' => $this->newTokenConnection,
@@ -181,6 +195,8 @@ class Dashboard extends Component
     /** Delete a share token by id. */
     public function deleteToken(int $id): void
     {
+        $this->denyVisitors();
+
         ShareToken::destroy($id);
         unset($this->shareTokens);
     }
@@ -227,6 +243,8 @@ class Dashboard extends Component
     /** Create a new GitHub connection. */
     public function createConnection(): void
     {
+        $this->denyVisitors();
+
         $this->validate([
             'newConnName' => 'required|alpha_dash|unique:github_connections,name',
             'newConnLabel' => 'required|string|max:100',
@@ -253,6 +271,8 @@ class Dashboard extends Component
     /** Start editing a connection (populate edit fields). */
     public function editConnection(int $id): void
     {
+        $this->denyVisitors();
+
         $conn = GithubConnection::findOrFail($id);
         $this->editConnId = $id;
         $this->editConnLabel = $conn->label;
@@ -262,6 +282,8 @@ class Dashboard extends Component
     /** Cancel inline edit. */
     public function cancelEditConnection(): void
     {
+        $this->denyVisitors();
+
         $this->editConnId = null;
         $this->editConnLabel = $this->editConnToken = '';
     }
@@ -269,6 +291,8 @@ class Dashboard extends Component
     /** Persist label (and optionally token) changes for a connection. */
     public function saveConnection(): void
     {
+        $this->denyVisitors();
+
         $this->validate([
             'editConnLabel' => 'required|string|max:100',
             'editConnToken' => 'nullable|string',
@@ -296,6 +320,8 @@ class Dashboard extends Component
     /** Mark a connection as the default (clears the flag on all others). */
     public function setDefaultConnection(int $id): void
     {
+        $this->denyVisitors();
+
         GithubConnection::where('id', '!=', $id)->update(['is_default' => false]);
         GithubConnection::where('id', $id)->update(['is_default' => true]);
         unset($this->connections);
@@ -304,6 +330,8 @@ class Dashboard extends Component
     /** Delete a GitHub connection by id. */
     public function deleteConnection(int $id): void
     {
+        $this->denyVisitors();
+
         $wasDefault = GithubConnection::where('id', $id)->value('is_default');
 
         GithubConnection::destroy($id);
@@ -325,6 +353,19 @@ class Dashboard extends Component
     /** Open the commit detail modal by fetching full details from GitHub. */
     public function selectCommit(string $sha, string $repo): void
     {
+        // The token can read more than the link shares, so a visitor only opens what is in the list.
+        if ($this->lockedConnection !== null) {
+            $isListed = $this->items->contains(
+                fn (array $item): bool => $item['sha'] === $sha && $item['repository']['full_name'] === $repo,
+            );
+
+            if ($this->retryInMinutes || $this->credentialError) {
+                return;
+            }
+
+            abort_unless($isListed, 403);
+        }
+
         $this->bootGitHubConnection($this->connection);
         $client = GitHub::connection($this->connection);
 
@@ -355,6 +396,8 @@ class Dashboard extends Component
 
     public function clearCache(): void
     {
+        $this->denyVisitors();
+
         Cache::flush();
         unset($this->username, $this->items, $this->newTokenRepositories);
     }
@@ -382,7 +425,8 @@ class Dashboard extends Component
     #[Computed]
     public function items(): Collection
     {
-        if (! $this->connection || ! $this->from || ! $this->to || ! $this->username) {
+        // Both dates end up in the search query, where anything else could widen the search.
+        if (! $this->connection || ! $this->isDate($this->from) || ! $this->isDate($this->to) || ! $this->username) {
             return collect();
         }
 
@@ -462,6 +506,10 @@ class Dashboard extends Component
 
     public function render(): View
     {
+        if ($this->lockedConnection !== null && ! in_array($this->view, ['timeline', 'repositories'])) {
+            $this->view = 'timeline';
+        }
+
         $needsData = in_array($this->view, ['timeline', 'repositories']);
 
         // Everything that asks GitHub runs before the view, which shows the warnings at the top.
@@ -480,6 +528,17 @@ class Dashboard extends Component
             'connections' => $this->connections,
             'shareTokens' => $this->lockedConnection === null ? $this->shareTokens : collect(),
         ]);
+    }
+
+    /** Refuse an action of the owner on a share link: every public method can be called from the browser. */
+    private function denyVisitors(): void
+    {
+        abort_if($this->lockedConnection !== null, 403);
+    }
+
+    private function isDate(string $value): bool
+    {
+        return preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $value) === 1;
     }
 
     /** Show a warning for a reached limit or a rejected token, instead of an error page. */
