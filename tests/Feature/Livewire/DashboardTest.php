@@ -111,3 +111,22 @@ test('a connection is not stored when GitHub rejects the token', function () {
 
     $this->assertDatabaseEmpty('github_connections');
 });
+
+test('a pause of more than 90 minutes starts a new work session', function (string $secondCommit, int $sessions, int $minutes) {
+    GithubConnection::factory()->default()->create();
+    new FakeGitHub([
+        FakeGitHub::commit('2026-06-10T08:00:00Z', message: 'First'),
+        FakeGitHub::commit($secondCommit, message: 'Second'),
+    ]);
+
+    $day = Livewire::test(Dashboard::class)->instance()->commitsByDate['2026-06-10'];
+
+    expect($day['sessions'])->toHaveCount($sessions)
+        ->and($day['total_minutes'])->toBe($minutes);
+})->with([
+    'an hour later' => ['2026-06-10T09:00:00Z', 1, 90],
+    'exactly 90 minutes later' => ['2026-06-10T09:30:00Z', 1, 120],
+    '91 minutes later' => ['2026-06-10T09:31:00Z', 2, 60],
+    'in the afternoon' => ['2026-06-10T14:00:00Z', 2, 60],
+    'part of a minute later' => ['2026-06-10T08:10:20Z', 1, 40],
+]);

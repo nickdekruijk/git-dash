@@ -5,11 +5,13 @@ namespace App\Livewire;
 use App\Models\GithubConnection;
 use App\Models\ShareToken;
 use Carbon\Carbon;
+use Github\Exception\RuntimeException;
 use Github\ResultPager;
 use GrahamCampbell\GitHub\Facades\GitHub;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
+use Illuminate\View\View;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Url;
@@ -314,7 +316,7 @@ class Dashboard extends Component
 
         try {
             $commit = $client->api('repo')->commits()->show($owner, $repoName, $sha);
-        } catch (\Github\Exception\RuntimeException) {
+        } catch (RuntimeException) {
             $this->credentialError = $this->connection;
 
             return;
@@ -354,7 +356,7 @@ class Dashboard extends Component
             return Cache::remember('username:'.$this->connection, now()->addHour(), function () {
                 return GitHub::connection($this->connection)->currentUser()->show()['login'];
             });
-        } catch (\Github\Exception\RuntimeException) {
+        } catch (RuntimeException) {
             $this->credentialError = $this->connection;
 
             return '';
@@ -436,7 +438,7 @@ class Dashboard extends Component
             ->values();
     }
 
-    public function render(): \Illuminate\View\View
+    public function render(): View
     {
         $needsData = in_array($this->view, ['timeline', 'repositories']);
 
@@ -465,7 +467,7 @@ class Dashboard extends Component
             GitHub::connection($tempName)->currentUser()->show();
 
             return true;
-        } catch (\Github\Exception\RuntimeException) {
+        } catch (RuntimeException) {
             return false;
         }
     }
@@ -507,7 +509,7 @@ class Dashboard extends Component
             $time = Carbon::parse($commit['commit']['author']['date']);
             $repo = $commit['repository']['full_name'];
 
-            $timeGapExceeded = $prevTime !== null && $time->diffInMinutes($prevTime) > self::SESSION_GAP_MINUTES;
+            $timeGapExceeded = $prevTime !== null && $prevTime->diffInMinutes($time) > self::SESSION_GAP_MINUTES;
             $repoChanged = $prevRepo !== null && $repo !== $prevRepo;
 
             if ($timeGapExceeded || $repoChanged) {
@@ -531,7 +533,7 @@ class Dashboard extends Component
         foreach (array_reverse($sessions) as $sessionCommits) {
             $first = Carbon::parse($sessionCommits[0]['commit']['author']['date']);
             $last = Carbon::parse(end($sessionCommits)['commit']['author']['date']);
-            $minutes = $first->diffInMinutes($last) + self::SESSION_PADDING_MINUTES;
+            $minutes = (int) round($first->diffInMinutes($last)) + self::SESSION_PADDING_MINUTES;
             $totalMinutes += $minutes;
 
             $sessionsData[] = [
