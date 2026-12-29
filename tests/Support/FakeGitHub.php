@@ -22,6 +22,16 @@ class FakeGitHub
     /** The number of times the client asked whether its cached response was still current, and it was. */
     public int $notModified = 0;
 
+    /** Answer every request as GitHub does once the limit is reached. */
+    public bool $limitReached = false;
+
+    /**
+     * Answer every request with this status and message.
+     *
+     * @var array{int, string}|null
+     */
+    public ?array $failure = null;
+
     private string $ifNoneMatch = '';
 
     /**
@@ -62,6 +72,19 @@ class FakeGitHub
 
         if ($this->rejectsToken) {
             return $this->json(['message' => 'Bad credentials'], 401);
+        }
+
+        if ($this->failure) {
+            return $this->json(['message' => $this->failure[1]], $this->failure[0]);
+        }
+
+        if ($this->limitReached) {
+            return Create::promiseFor(new Response(403, [
+                'Content-Type' => 'application/json',
+                'X-RateLimit-Limit' => '30',
+                'X-RateLimit-Remaining' => '0',
+                'X-RateLimit-Reset' => (string) now()->addSeconds(80)->timestamp,
+            ], json_encode(['message' => 'API rate limit exceeded for user ID 1.'])));
         }
 
         if ($path === '/user') {

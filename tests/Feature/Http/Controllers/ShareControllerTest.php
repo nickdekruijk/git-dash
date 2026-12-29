@@ -30,3 +30,13 @@ test('a share link returns 404 once its connection is gone', function () {
 
     $this->get(route('share', $share->token))->assertNotFound();
 });
+
+test('a share link with a rejected token does not point the visitor to the connections page', function () {
+    GithubConnection::factory()->create(['name' => 'work']);
+    $share = ShareToken::factory()->create(['connection' => 'work']);
+    new FakeGitHub(rejectsToken: true);
+
+    $response = $this->get(route('share', $share->token));
+
+    $response->assertOk()->assertSee('Invalid GitHub credentials')->assertDontSee('Connections page');
+});

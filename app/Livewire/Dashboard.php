@@ -5,6 +5,7 @@ namespace App\Livewire;
 use App\Models\GithubConnection;
 use App\Models\ShareToken;
 use Carbon\Carbon;
+use Github\Exception\ApiLimitExceedException;
 use Github\Exception\RuntimeException;
 use Github\ResultPager;
 use GrahamCampbell\GitHub\Facades\GitHub;
@@ -72,6 +73,15 @@ class Dashboard extends Component
 
     /** Currently selected commit detail (null = modal closed). */
     public ?array $selectedCommit = null;
+
+    /** Minutes until GitHub accepts requests again (null = no limit reached). */
+    protected ?int $retryInMinutes = null;
+
+    /** Every request asks GitHub again, so a warning of the previous one no longer counts. */
+    public function hydrate(): void
+    {
+        $this->credentialError = null;
+    }
 
     public function mount(?string $lockedConnection = null, ?string $lockedRepository = null): void
     {
@@ -188,12 +198,18 @@ class Dashboard extends Component
 
         $cacheKey = 'repos:'.$this->newTokenConnection;
 
-        return Cache::remember($cacheKey, now()->addHour(), function () use ($pager, $client) {
-            return collect($pager->fetchAll($client->api('me'), 'repositories', ['all', 'full_name', 'asc']))
-                ->pluck('full_name')
-                ->sort()
-                ->values();
-        });
+        try {
+            return Cache::remember($cacheKey, now()->addHour(), function () use ($pager, $client) {
+                return collect($pager->fetchAll($client->api('me'), 'repositories', ['all', 'full_name', 'asc']))
+                    ->pluck('full_name')
+                    ->sort()
+                    ->values();
+            });
+        } catch (RuntimeException $exception) {
+            $this->warnAbout($exception, $this->newTokenConnection, rethrowOther: true);
+
+            return collect();
+        }
     }
 
     #[Computed]
@@ -316,8 +332,8 @@ class Dashboard extends Component
 
         try {
             $commit = $client->api('repo')->commits()->show($owner, $repoName, $sha);
-        } catch (RuntimeException) {
-            $this->credentialError = $this->connection;
+        } catch (RuntimeException $exception) {
+            $this->warnAbout($exception, $this->connection);
 
             return;
         }
@@ -356,8 +372,8 @@ class Dashboard extends Component
             return Cache::remember('username:'.$this->connection, now()->addHour(), function () {
                 return GitHub::connection($this->connection)->currentUser()->show()['login'];
             });
-        } catch (RuntimeException) {
-            $this->credentialError = $this->connection;
+        } catch (RuntimeException $exception) {
+            $this->warnAbout($exception, $this->connection);
 
             return '';
         }
@@ -366,7 +382,7 @@ class Dashboard extends Component
     #[Computed]
     public function items(): Collection
     {
-        if (! $this->connection || ! $this->from || ! $this->to || $this->credentialError) {
+        if (! $this->connection || ! $this->from || ! $this->to || ! $this->username) {
             return collect();
         }
 
@@ -381,13 +397,19 @@ class Dashboard extends Component
 
         $cacheKey = 'commits:'.$this->connection.':'.md5($query);
 
-        return Cache::remember($cacheKey, now()->addHour(), function () use ($pager, $client, $query) {
-            return collect($pager->fetchAll($client->api('search'), 'commits', [
-                $query,
-                'author-date',
-                'desc',
-            ]));
-        });
+        try {
+            return Cache::remember($cacheKey, now()->addHour(), function () use ($pager, $client, $query) {
+                return collect($pager->fetchAll($client->api('search'), 'commits', [
+                    $query,
+                    'author-date',
+                    'desc',
+                ]));
+            });
+        } catch (RuntimeException $exception) {
+            $this->warnAbout($exception, $this->connection, rethrowOther: true);
+
+            return collect();
+        }
     }
 
     #[Computed]
@@ -442,15 +464,44 @@ class Dashboard extends Component
     {
         $needsData = in_array($this->view, ['timeline', 'repositories']);
 
+        // Everything that asks GitHub runs before the view, which shows the warnings at the top.
+        $newTokenRepositories = $this->view === 'sharing' ? $this->newTokenRepositories : collect();
+        $totalCommits = $needsData ? $this->totalCommits : 0;
+
         return view('livewire.dashboard', [
+            'newTokenRepositories' => $newTokenRepositories,
+            'retryInMinutes' => $this->retryInMinutes,
+            'loadFailed' => $totalCommits === 0 && ($this->credentialError || $this->retryInMinutes),
             'commitsByDate' => $needsData ? $this->commitsByDate : collect(),
             'timeByRepo' => $needsData ? $this->timeByRepo : collect(),
-            'totalCommits' => $needsData ? $this->totalCommits : 0,
+            'totalCommits' => $totalCommits,
             'totalRepos' => $needsData ? $this->totalRepos : 0,
             'totalMinutes' => $needsData ? $this->totalMinutes : 0,
             'connections' => $this->connections,
             'shareTokens' => $this->lockedConnection === null ? $this->shareTokens : collect(),
         ]);
+    }
+
+    /** Show a warning for a reached limit or a rejected token, instead of an error page. */
+    private function warnAbout(RuntimeException $exception, string $connection, bool $rethrowOther = false): void
+    {
+        // The client only recognises a secondary limit when GitHub sends the time it ends.
+        $limitReached = $exception instanceof ApiLimitExceedException
+            || $exception->getCode() === 429
+            || str_contains($exception->getMessage(), 'rate limit');
+
+        if ($limitReached) {
+            $reset = $exception instanceof ApiLimitExceedException ? $exception->getResetTime() : 0;
+            $this->retryInMinutes = max(1, (int) ceil(($reset - now()->timestamp) / 60));
+
+            return;
+        }
+
+        if ($rethrowOther && ! in_array($exception->getCode(), [401, 403])) {
+            throw $exception;
+        }
+
+        $this->credentialError = $connection;
     }
 
     /** Test a raw token against the GitHub API. Returns false if credentials are rejected. */

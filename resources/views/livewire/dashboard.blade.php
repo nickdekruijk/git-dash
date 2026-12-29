@@ -106,8 +106,16 @@
                 </svg>
                 <div>
                     <p class="text-sm font-medium text-amber-700 dark:text-amber-400">Invalid GitHub credentials</p>
-                    <p class="text-sm text-amber-600 dark:text-amber-500">The token for <span class="font-mono font-semibold">{{ $credentialError }}</span> was rejected by GitHub. <a href="{{ route('connections') }}" class="underline font-medium">Update it on the Connections page.</a></p>
+                    <p class="text-sm text-amber-600 dark:text-amber-500">The token for <span class="font-mono font-semibold">{{ $credentialError }}</span> was rejected by GitHub. @if ($lockedConnection === null)<a href="{{ route('connections') }}" class="underline font-medium">Update it on the Connections page.</a>@endif</p>
                 </div>
+            </div>
+        @endif
+
+        {{-- GitHub limit warning --}}
+        @if ($retryInMinutes)
+            <div class="mb-4 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 px-4 py-3">
+                <p class="text-sm font-medium text-amber-700 dark:text-amber-400">GitHub limit reached</p>
+                <p class="text-sm text-amber-600 dark:text-amber-500">GitHub accepts no more requests for now. Reload the page in about {{ $retryInMinutes }} {{ Str::plural('minute', $retryInMinutes) }}.</p>
             </div>
         @endif
 
@@ -124,7 +132,7 @@
         @endphp
 
         {{-- Summary cards (hidden on Share Links / Connections tabs, or when no connections) --}}
-        @if ($view !== 'sharing' && $view !== 'connections' && $connections->isNotEmpty())
+        @if ($view !== 'sharing' && $view !== 'connections' && $connections->isNotEmpty() && !$loadFailed)
             <div class="grid @if ($lockedRepository) grid-cols-3 @else grid-cols-4 @endif gap-4 mb-4">
                 <div class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 text-center">
                     <div class="text-3xl font-bold text-indigo-600 dark:text-indigo-400">{{ $totalCommits }}</div>
@@ -164,7 +172,7 @@
         @endif
 
         {{-- ── By Repository view ── --}}
-        @if ($view === 'repositories' && $connections->isNotEmpty())
+        @if ($view === 'repositories' && $connections->isNotEmpty() && !$loadFailed)
 
             @if ($timeByRepo->isEmpty())
                 <div class="text-center py-16 text-gray-400 dark:text-gray-500">
@@ -235,7 +243,7 @@
             @endif
 
             {{-- ── Timeline view ── --}}
-        @elseif ($view === 'timeline' && $connections->isNotEmpty())
+        @elseif ($view === 'timeline' && $connections->isNotEmpty() && !$loadFailed)
             @forelse ($commitsByDate as $date => $dayData)
                 <div class="mb-8">
 
@@ -337,7 +345,7 @@
                         <select wire:model="newTokenRepository"
                             class="rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 w-56">
                             <option value="">All repositories</option>
-                            @foreach ($this->newTokenRepositories as $repo)
+                            @foreach ($newTokenRepositories as $repo)
                                 <option value="{{ $repo }}">{{ $repo }}</option>
                             @endforeach
                         </select>

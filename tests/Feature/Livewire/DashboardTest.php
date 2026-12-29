@@ -130,3 +130,101 @@ test('a pause of more than 90 minutes starts a new work session', function (stri
     'in the afternoon' => ['2026-06-10T14:00:00Z', 2, 60],
     'part of a minute later' => ['2026-06-10T08:10:20Z', 1, 40],
 ]);
+
+test('a rejected token shows a warning', function () {
+    GithubConnection::factory()->default()->create(['name' => 'work']);
+    new FakeGitHub(rejectsToken: true);
+
+    $response = $this->withSession(['dashboard_authed' => true])->get('/');
+
+    $response->assertOk()
+        ->assertSee('Invalid GitHub credentials')
+        ->assertSee('Update it on the Connections page.')
+        ->assertDontSee('No commits found');
+});
+
+test('a token that is revoked later shows a warning as well', function () {
+    GithubConnection::factory()->default()->create(['name' => 'work']);
+    $github = new FakeGitHub([FakeGitHub::commit('2026-06-10T09:00:00Z')]);
+    $component = Livewire::test(Dashboard::class)->assertSee('Fix the header');
+    $github->rejectsToken = true;
+
+    $component->set('from', '2026-06-01');
+
+    $component->assertOk()->assertSee('Invalid GitHub credentials')->assertDontSee('No commits found');
+});
+
+test('the GitHub limit shows when to try again', function (string $url) {
+    GithubConnection::factory()->default()->create(['name' => 'work']);
+    $github = new FakeGitHub;
+    $github->limitReached = true;
+
+    $response = $this->withSession(['dashboard_authed' => true])->get($url);
+
+    $response->assertOk()
+        ->assertSee('GitHub limit reached')
+        ->assertSee('in about 2 minutes')
+        ->assertDontSee('Invalid GitHub credentials')
+        ->assertDontSee('No commits found');
+})->with([
+    'timeline' => '/',
+    'repositories' => '/?view=repositories',
+    'share links' => '/share-links',
+]);
+
+test('the commits return once the limit is over', function () {
+    GithubConnection::factory()->default()->create();
+    $github = new FakeGitHub([FakeGitHub::commit('2026-06-10T09:00:00Z')]);
+    $github->limitReached = true;
+    $component = Livewire::test(Dashboard::class)->assertSee('GitHub limit reached');
+    $github->limitReached = false;
+
+    $component->call('$refresh');
+
+    $component->assertSee('Fix the header')->assertDontSee('GitHub limit reached');
+});
+
+test('a commit that cannot be opened leaves the list in place', function () {
+    GithubConnection::factory()->default()->create();
+    $commit = FakeGitHub::commit('2026-06-10T09:00:00Z');
+    $github = new FakeGitHub([$commit]);
+    $component = Livewire::test(Dashboard::class)->assertSee('Fix the header');
+    $github->limitReached = true;
+
+    $component->call('selectCommit', $commit['sha'], 'acme/website');
+
+    $component->assertSee('GitHub limit reached')->assertSee('Fix the header')->assertSet('selectedCommit', null);
+});
+
+test('the warning goes away on a connection that does work', function () {
+    GithubConnection::factory()->default()->create(['name' => 'revoked']);
+    GithubConnection::factory()->create(['name' => 'work']);
+    $github = new FakeGitHub([FakeGitHub::commit('2026-06-10T09:00:00Z')], rejectsToken: true);
+    $component = Livewire::test(Dashboard::class)->assertSee('Invalid GitHub credentials');
+    $github->rejectsToken = false;
+
+    $component->set('connection', 'work');
+
+    $component->assertSee('Fix the header')->assertDontSee('Invalid GitHub credentials');
+});
+
+test('a secondary limit without an end time asks to try again in a minute', function (int $status) {
+    GithubConnection::factory()->default()->create();
+    $github = new FakeGitHub;
+    $github->failure = [$status, 'You have exceeded a secondary rate limit.'];
+
+    $response = $this->withSession(['dashboard_authed' => true])->get('/');
+
+    $response->assertOk()->assertSee('in about 1 minute.')->assertDontSee('Invalid GitHub credentials');
+})->with([403, 429]);
+
+test('an outage of GitHub is still reported as an error', function () {
+    GithubConnection::factory()->default()->create();
+    $github = new FakeGitHub([FakeGitHub::commit('2026-06-10T09:00:00Z')]);
+    $this->withSession(['dashboard_authed' => true])->get('/')->assertOk();
+    $github->failure = [503, 'Service unavailable'];
+
+    $response = $this->withSession(['dashboard_authed' => true])->get('/?from=2026-06-01');
+
+    $response->assertServerError();
+});
