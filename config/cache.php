@@ -1,5 +1,8 @@
 <?php
 
+use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Stream;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
 return [
@@ -27,8 +30,8 @@ return [
     | same cache driver to group types of items stored in your caches.
     |
     | Supported drivers: "array", "database", "file", "memcached",
-    |                    "redis", "dynamodb", "octane",
-    |                    "failover", "null"
+    |                    "redis", "dynamodb", "storage", "octane",
+    |                    "session", "failover", "null"
     |
     */
 
@@ -36,7 +39,8 @@ return [
 
         'array' => [
             'driver' => 'array',
-            'serialize' => false,
+            // The array store only runs in tests: serialize there as well, so they notice a class missing below.
+            'serialize' => true,
         ],
 
         'database' => [
@@ -50,7 +54,13 @@ return [
         'file' => [
             'driver' => 'file',
             'path' => storage_path('framework/cache/data'),
-            'lock_path' => storage_path('framework/cache/data'),
+            'lock_path' => storage_path('framework/cache/locks'),
+        ],
+
+        'storage' => [
+            'driver' => 'storage',
+            'disk' => env('CACHE_STORAGE_DISK'),
+            'path' => env('CACHE_STORAGE_PATH', 'framework/cache/data'),
         ],
 
         'memcached' => [
@@ -113,5 +123,25 @@ return [
     */
 
     'prefix' => env('CACHE_PREFIX', Str::slug((string) env('APP_NAME', 'laravel')).'-cache-'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Serializable Classes
+    |--------------------------------------------------------------------------
+    |
+    | This value determines the classes that can be unserialized from cache
+    | storage. By default, no PHP classes will be unserialized from your
+    | cache to prevent gadget chain attacks if your APP_KEY is leaked.
+    |
+    | The dashboard caches collections, and the HTTP cache of the GitHub
+    | client (config/github.php) caches PSR-7 responses.
+    |
+    */
+
+    'serializable_classes' => [
+        Collection::class,
+        Response::class,
+        Stream::class,
+    ],
 
 ];
